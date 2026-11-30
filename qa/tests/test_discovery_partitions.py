@@ -797,9 +797,15 @@ def test_the_workflow_steps_themselves_plan_lock_merge_and_lock_for_the_mac(tmp_
     assert done.returncode == 0, done.stderr
     said = dict(line.split("=", 1) for line in out.read_text().splitlines())
     assert said["merged"] == "true"
-    assert said["complete"] == ("false" if lose_one else "true")
+    # The real lane file has daily targets (30 Nov 2026): a run reads its window's share and lists the rest as
+    # deferred by quota, so even a healthy run is never a complete refresh; a lost reader is a FAILED partition.
+    assert said["complete"] == "false"
     coverage = json.loads((joiner / "coverage.json").read_text())
-    assert (coverage["status"] == dm.COMPLETE) is (not lose_one)
+    t = coverage["totals"]
+    failed = [e for e in coverage["partitions"] if e["status"] == dm.FAILED]
+    assert bool(failed) is lose_one
+    if not lose_one:
+        assert t["boards_planned"] - t["boards_scanned_in_full"] == t["boards_deferred_quota"] > 0
     # The verified result, built and locked by the workflow's own step, unpacked and verified as the Mac does.
     env.update(STARTED="2000-01-01T00:00:00Z", RUN_ID="777", ATTEMPT="1",
                SCRAPE_JOBS="failure" if lose_one else "success")
@@ -810,9 +816,9 @@ def test_the_workflow_steps_themselves_plan_lock_merge_and_lock_for_the_mac(tmp_
     unpack_to.mkdir()
     result, db = _unpack_for_test(joiner / discovery_result.LOCKED, unpack_to, "pass-for-test")
     checked = discovery_result.verify(result, db, "pass-for-test")
-    assert checked["status"] == ("PARTIAL" if lose_one else "COMPLETE") or (lose_one and checked["status"] == "FAILED")
+    assert checked["status"] == "PARTIAL" or (lose_one and checked["status"] == "FAILED")
     assert result["run"]["id"] == "777" and result["run"]["execution"]["scrape_jobs"] == env["SCRAPE_JOBS"]
-    assert result["complete_refresh"] is (not lose_one)
+    assert result["complete_refresh"] is False
     assert "acme" not in summ.read_text() and "w1" not in summ.read_text()   # the public summary: counts only
 
 
@@ -975,4 +981,44 @@ def test_15_discovery_reaches_nothing_that_applies_tailors_or_lifts_a_hold():
     # robots.txt answers kept for the next runs).
     merge_src = (ROOT / "devops" / "discovery_merge.py").read_text()
     written = set(re.findall(r"INSERT INTO main\.([a-z_]+)", merge_src))
-    assert written == {"companies", "jobs", "scrape_log", "robots_cache"}
+    assert written == {"companies", "jobs", "scrape_log", "robots_cache", "board_turns"}   # + turns, 30 Nov 2026
+
+
+# -- adaptive three-hour discovery (30 Nov 2026): a whole day of windows through the real worker and merge ---------
+
+def test_a_day_of_three_hour_windows_reads_each_board_its_daily_share_and_closes_nothing_unread(tmp_path,
+                                                                                                monkeypatch):
+    from datetime import timezone
+    from zoneinfo import ZoneInfo
+    lanes = {**LANES, "windows_per_day": 8, "time_zone": "America/Chicago",
+             "lanes": {"greenhouse": {**LANES["lanes"]["greenhouse"], "reads_per_day": 2},
+                       "workday": {**LANES["lanes"]["workday"], "reads_per_day": 2}}}
+    base = seed(tmp_path / "base.db", BASE_BOARDS)
+    healthy_world()
+    WORLD["w4"] = 429                                     # one board refused every time (its own host: Workday)
+    asked: dict[str, int] = {}
+    for k, hour in enumerate(range(0, 24, 3)):
+        CALLS.clear()
+        now = datetime(2026, 12, 1, hour, 0, tzinfo=ZoneInfo("America/Chicago")).astimezone(timezone.utc)
+        plan = plan_for(base, lanes, now=now)
+        assert plan["window"]["index"] == k
+        # The window's own clock (the day runs in a second here; on GitHub the runs are 3 hours apart).
+        monkeypatch.setattr(dw, "_now", lambda now=now: now.isoformat(timespec="seconds"))
+        monkeypatch.setattr(runner, "utcnow", lambda now=now: now.replace(tzinfo=None))
+        parts = run_all(tmp_path / f"w{k}", base, plan, attempt=f"window{k}")   # each run its own id, as on GitHub
+        target = joined(tmp_path, base, name=f"join-{k}.db")
+        dm.merge(target, plan, parts)
+        for slug in set(CALLS):
+            asked[slug] = asked.get(slug, 0) + 1
+        still = open_ids(target)
+        # A board not read this window keeps every posting open; only a full read closes what it no longer lists.
+        assert "w4-old" in still and "beta-1" in still
+        if asked.get("acme", 0) == 0:
+            assert "acme-old" in still
+        with opened(target) as c:
+            assert c.execute("SELECT COUNT(*) FROM (SELECT source, company_slug, external_id FROM jobs "
+                             "GROUP BY 1, 2, 3 HAVING COUNT(*) > 1)").fetchone()[0] == 0   # no duplicates
+        base = target                                     # the saved database the next window starts from
+    # Each board its 2 reads in the day, the refused one included (tried, waiting its turn, never hogging).
+    assert asked == {s: 2 for s in ("acme", "beta", "cyan", "dune", "w1", "w2", "w3", "w4", "w5")}, asked
+    assert "acme-old" not in open_ids(base)               # read in full: what it no longer lists is closed

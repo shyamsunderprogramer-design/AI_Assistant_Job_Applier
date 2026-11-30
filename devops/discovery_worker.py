@@ -72,18 +72,57 @@ def ensure_boards(part: dict) -> dict[tuple, str]:
     return skipped
 
 
-def rotation(refs: list, quota: int) -> tuple[list, list]:
-    """(the boards to ask this run, the rest): at most `quota`, the least recently read first -- never read
-    first -- so every board takes its turn and none waits for ever. Ties by slug, so the order is stable."""
-    if not quota or len(refs) <= quota:
+def rotation(refs: list, quota: int, *, none_when_zero: bool = False) -> tuple[list, list]:
+    """(the boards to ask this run, the rest): at most `quota`, the least recently TRIED first -- never tried
+    first -- so every board takes its turn and none waits for ever. Ties by slug, so the order is stable.
+    `quota` 0 means every board, unless `none_when_zero` (a daily-target share of 0: none of them this window).
+
+    Tried, not read (30 Nov 2026): a board whose reads fail or are refused keeps an old last READ forever, so
+    ordered by that it would come first in every run and take a place from the others; by its last attempt (the
+    scrape log: success or failure) it waits its turn like any other. A board deferred here, cut off by the time
+    budget, or of a site cooling off was not tried, so it keeps its place at the front."""
+    if quota <= 0 and not none_when_zero:
         return list(refs), []
-    from data_engineering.db.models import Company
+    if len(refs) <= quota:
+        return list(refs), []
+    if quota <= 0:
+        return [], list(refs)
+    from data_engineering.db.models import Company, ScrapeLog
     from data_engineering.db.session import get_session
+    from sqlalchemy import func
+    sites = {r.source for r in refs}
     with get_session() as session:
         last = {(c.source, c.slug): c.last_scraped_at for c in session.query(Company).filter(
-            Company.source.in_({r.source for r in refs})).all()}
-    order = sorted(refs, key=lambda r: (last.get((r.source, r.slug)) is not None,
-                                        str(last.get((r.source, r.slug)) or ""), r.slug))
+            Company.source.in_(sites)).all()}
+        tried = {(src, slug): at for src, slug, at in session.query(
+            ScrapeLog.source, ScrapeLog.company_slug, func.max(ScrapeLog.created_at)).filter(
+            ScrapeLog.source.in_(sites)).group_by(ScrapeLog.source, ScrapeLog.company_slug).all()}
+        # Refused boards are not in the scrape log: the merge's record of every board tried (discovery_merge).
+        bind = session.get_bind()
+        from sqlalchemy import inspect, text
+        if inspect(bind).has_table("board_turns"):
+            marks = ",".join(f":s{i}" for i in range(len(sites)))
+            for src, slug, at in session.execute(text(f"SELECT source, slug, tried_at FROM board_turns WHERE source IN "
+                                                      f"({marks})"), {f"s{i}": s for i, s in enumerate(sorted(sites))}):
+                if at and (tried.get((src, slug)) is None or _instant(at) > _instant(tried[(src, slug)])):
+                    tried[(src, slug)] = at
+    return order_by_turn(refs, last, tried, quota)
+
+
+def _instant(stamp) -> datetime:
+    """A naive UTC datetime from a datetime (naive: already UTC) or an ISO string (with or without an offset)."""
+    when = stamp if isinstance(stamp, datetime) else datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+    return when.astimezone(timezone.utc).replace(tzinfo=None) if when.tzinfo else when
+
+
+def order_by_turn(refs: list, last_read: dict, last_tried: dict, quota: int) -> tuple[list, list]:
+    """The rotation's order, without a database: never tried first, then the longest since tried (the later of the
+    last read and the last attempt); ties by slug."""
+    def turn(r):
+        key = (r.source, r.slug)
+        stamps = [_instant(s) for s in (last_read.get(key), last_tried.get(key)) if s is not None]
+        return (bool(stamps), max(stamps) if stamps else datetime.min, r.slug)
+    order = sorted(refs, key=turn)
     return order[:quota], order[quota:]
 
 
@@ -115,7 +154,13 @@ def run(cfg, manifest: dict, partition_id: str, budget_minutes: float | None = N
         skipped = ensure_boards(part)
         refs = [CompanyRef(name=b.get("name") or b["slug"], slug=b["slug"], source=b["source"])
                 for b in part["boards"] if (b["source"], b["slug"]) not in skipped]
-        refs, later = rotation(refs, int(part.get("quota") or 0))
+        if part.get("due") is not None:
+            # This window's share of the site's daily reads: the plan chose them, site-wide (its first `due` boards).
+            due_keys = {(b["source"], b["slug"]) for b in part["boards"][:int(part["due"])]}
+            later = [r for r in refs if (r.source, r.slug) not in due_keys]
+            refs = [r for r in refs if (r.source, r.slug) in due_keys]
+        else:
+            refs, later = rotation(refs, int(part.get("quota") or 0))
         settings = HttpSettings.from_config(cfg)
         if part.get("min_interval_s"):
             # This reader's share of its site's request-rate cap, across every reader of the site on every runner.

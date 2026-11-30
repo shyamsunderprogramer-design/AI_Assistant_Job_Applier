@@ -9,8 +9,8 @@ late on every one of 68 measured days. The first of them to run reads the window
 window stops before reading anything. A run started with the button (trigger=manual) always runs.
 
 The job-search sites (Adzuna, the job feeds, Workable's feed: devops/discovery_feeds.py) have daily limits of
-their own, so they are still read twice a day, in the 9:00 and 12:00 windows only (`feeds=true`); every window
-reads the boards. A development run reads them too.
+their own, so they are still read twice a day, in the 9:00 and 12:00 windows only (`feeds=true`). Each window reads
+its share of each site's boards (devops/discovery_plan.py daily targets). A development run reads the sites too.
 
 A run started by hand is a development run (named "[development run]"): it always runs and is never counted.
 A window counts as read when an earlier scheduled run created inside it got as far as its partitions (a `scrape ...` job

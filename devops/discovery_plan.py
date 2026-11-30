@@ -60,7 +60,31 @@ def _lane(lanes: dict, provider: str) -> dict:
     # no, never dropped (Nov 2026: Workday refused nearly every board asked from GitHub from late November).
     found.setdefault("probe_quota", 0)
     found.setdefault("probe_when_refused", 0.9)
+    # How many times a day each of the site's boards is read (30 Nov 2026, the owner's policy: the cloud runs every
+    # 3 hours, and not every site needs every run). Each run reads its share -- the boards least recently tried
+    # first -- so the day's shares add up to boards x reads_per_day exactly (`due_now`). At windows_per_day or more,
+    # every board every run. An explicit `quota` (Workable) or a probe (a refusing site) takes precedence.
+    found.setdefault("reads_per_day", lanes.get("default_reads_per_day", 0) or 0)
     return found
+
+
+def window_of(lanes: dict, now: datetime | None = None) -> tuple[int, int]:
+    """(this run's window of the day, 0-based; how many windows a day), by the local clock of the schedule
+    (America/Chicago): 3-hour windows give 0 for 0:00-2:59, ... 7 for 21:00-23:59, whatever the daylight saving."""
+    from zoneinfo import ZoneInfo
+    per_day = max(1, int(lanes.get("windows_per_day", 1) or 1))
+    local = (now or datetime.now(timezone.utc)).astimezone(ZoneInfo(lanes.get("time_zone", "America/Chicago")))
+    return min(per_day - 1, (local.hour * 60 + local.minute) * per_day // (24 * 60)), per_day
+
+
+def due_now(boards: int, reads_per_day: float, window: int, per_day: int) -> int | None:
+    """How many of `boards` this window reads, for each to be read `reads_per_day` times a day: the window's exact
+    share, floor(n r (w+1) / W) - floor(n r w / W), so no rounding is lost or added over a day -- a site of one board
+    read twice a day is read in two windows, not every run (never starved, never over-read). None: every board."""
+    if not reads_per_day or reads_per_day >= per_day:
+        return None
+    total = boards * float(reads_per_day)
+    return int(math.floor(total * (window + 1) / per_day + 1e-9) - math.floor(total * window / per_day + 1e-9))
 
 
 def refused_shares(db_path: Path | None) -> dict[str, float]:
@@ -160,6 +184,9 @@ def boards(db_path: Path | None, boards_csv: Path | None = None) -> list[dict]:
                 rows.append({"source": key[0], "slug": key[1], "name": (row.get("name") or key[1]).strip(),
                              "board_url": (row.get("board_url") or "").strip(),
                              "origin": (row.get("origin") or "imported").strip() or "imported"})
+    turns = last_turns(db_path)
+    for r in rows:
+        r["turn"] = turns.get((r["source"], r["slug"]))
     typical: dict[str, float] = {}
     for source in {r["source"] for r in rows}:
         known = [s for (src, _), s in history.items() if src == source]
@@ -167,6 +194,49 @@ def boards(db_path: Path | None, boards_csv: Path | None = None) -> list[dict]:
     for r in rows:
         r["est_s"] = round(history.get((r["source"], r["slug"]), typical[r["source"]]), 3)
     return rows
+
+
+def _instant(stamp: str | None) -> str | None:
+    """A stored time (naive UTC, or ISO with an offset) as one comparable form: naive UTC, ISO, microseconds."""
+    if not stamp:
+        return None
+    try:
+        when = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if when.tzinfo:
+        when = when.astimezone(timezone.utc).replace(tzinfo=None)
+    return when.isoformat(timespec="microseconds")
+
+
+def last_turns(db_path: Path | None) -> dict[tuple, str]:
+    """When each board was last TRIED -- read (companies.last_scraped_at), failed (scrape_log) or refused (the merge's
+    board_turns: a refused board left for later is in neither) -- the latest of the three (30 Nov 2026). The order
+    the daily targets take boards in: never tried first, then the longest since tried."""
+    out: dict[tuple, str] = {}
+    if db_path is None or not Path(db_path).exists():
+        return out
+
+    def keep(source, slug, stamp):
+        when = _instant(stamp)
+        if when and (out.get((source, slug)) is None or when > out[(source, slug)]):
+            out[(source, slug)] = when
+    with sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=ro", uri=True) as db:
+        names = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        for row in db.execute("SELECT source, slug, last_scraped_at FROM companies"):
+            keep(*row)
+        if "scrape_log" in names:
+            for row in db.execute("SELECT source, company_slug, MAX(created_at) FROM scrape_log "
+                                  "GROUP BY source, company_slug"):
+                keep(*row)
+        if "board_turns" in names:
+            for row in db.execute("SELECT source, slug, tried_at FROM board_turns"):
+                keep(*row)
+    return out
+
+
+def _turn_key(board: dict) -> tuple:
+    return (board.get("turn") is not None, board.get("turn") or "", board["slug"])
 
 
 def _lane_minutes(costs: list[float], lane: dict, partitions: int) -> float:
@@ -217,7 +287,8 @@ def plan_id_of(partitions: list[dict]) -> str:
 
 def make_plan(rows: list[dict], lanes: dict, target_total: int | None = None,
               budget_minutes: float | None = None, only: set[str] | None = None,
-              refused: dict[str, float] | None = None, cooling_sites: dict[str, dict] | None = None) -> dict:
+              refused: dict[str, float] | None = None, cooling_sites: dict[str, dict] | None = None,
+              now: datetime | None = None) -> dict:
     """The manifest: every board in exactly one partition of its own site. `only` (partition ids or site names)
     keeps those partitions to run; the rest are listed as not to run, so a subset is never taken for a full scan."""
     by_site: dict[str, list[dict]] = {}
@@ -228,23 +299,43 @@ def make_plan(rows: list[dict], lanes: dict, target_total: int | None = None,
             continue
         by_site.setdefault(r["source"], []).append(r)
     how_many = counts(by_site, lanes, target_total)
+    window, per_day = window_of(lanes, now)
     partitions = []
     for site in sorted(by_site):
         lane = _lane(lanes, site)
         k = how_many[site]
         quota, probe = quota_of(lane, (refused or {}).get(site))
-        for i, group in enumerate(_split(by_site[site], k), start=1):
+        site_rows = [{k_: v for k_, v in b.items() if k_ != "turn"} | {"_turn": b.get("turn")} for b in by_site[site]]
+        due_site = None if (quota or probe) else due_now(len(site_rows), lane["reads_per_day"], window, per_day)
+        if due_site is None:
+            groups = [(g, None) for g in _split(site_rows, k)]
+        else:
+            # This window's share of the site's daily reads, chosen across the WHOLE site (never per partition: a
+            # board moving between partitions as reading times change must not lose or gain turns): never tried
+            # first, then the longest since tried. Split for balance; the rest spread over the partitions, listed
+            # (planned, counted, deferred by quota -- never dropped, never closed).
+            order = sorted(site_rows, key=lambda b: _turn_key({"turn": b["_turn"], "slug": b["slug"]}))
+            now_due, later = order[:due_site], sorted(order[due_site:], key=lambda b: b["slug"])
+            firsts = _split(now_due, k)
+            groups = [(firsts[j] + later[j::k], len(firsts[j])) for j in range(k)]
+        for i, (group, due) in enumerate(groups, start=1):
             if not group:
                 continue
+            group = [{k_: v for k_, v in b.items() if k_ != "_turn"} for b in group]
+            work = group if due is None else group[:due]
             pid = f"{site}-{i}of{k}"
             w = workers_of(lane, k, i)
             partitions.append({"id": pid, "provider": site, "index": i, "of": k, "workers": w,
                                "one_host": bool(lane["one_host"]),
                                "quota": max(1, quota // k) if quota else 0, "probe": probe,
-                               "est_minutes": round(_lane_minutes([b["est_s"] for b in group], lane, 1)
-                                                    if lane["one_host"] else
-                                                    max(max(b["est_s"] for b in group),
-                                                        sum(b["est_s"] for b in group) / w) / 60, 1),
+                               # This window's share of the site's daily reads: the partition's FIRST `due` boards
+                               # (None: no daily target here -- every board, or the explicit quota/probe above).
+                               "due": due,
+                               "est_minutes": (round(_lane_minutes([b["est_s"] for b in work], lane, 1)
+                                                     if lane["one_host"] else
+                                                     max(max(b["est_s"] for b in work),
+                                                         sum(b["est_s"] for b in work) / w) / 60, 1)
+                                               if work else 0.0),
                                "boards": group})
             if lane.get("max_rps"):
                 # The site's request-rate cap, shared by all its readers on every runner: each reader (one client,
@@ -266,7 +357,7 @@ def make_plan(rows: list[dict], lanes: dict, target_total: int | None = None,
     budget = float(budget_minutes if budget_minutes is not None else lanes.get("time_budget_minutes", 150))
     manifest = {"schema": SCHEMA, "plan_id": plan_id_of(partitions), "budget_minutes": budget,
                 "boards": sum(len(p["boards"]) for p in partitions), "partitions": partitions,
-                "mac_lanes": dict(sorted(on_mac.items()))}
+                "mac_lanes": dict(sorted(on_mac.items())), "window": {"index": window, "of": per_day}}
     check_assignment(rows, manifest, lanes)
     return manifest
 

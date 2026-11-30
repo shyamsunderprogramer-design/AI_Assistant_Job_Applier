@@ -66,6 +66,11 @@ PROVIDER_STATE = ("CREATE TABLE IF NOT EXISTS provider_state (source TEXT PRIMAR
                   "DEFAULT 0, cool_until TEXT, reason TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL)")
 
 
+# When each board was last actually tried (read, failed or refused): the rotation's turn order (30 Nov 2026).
+BOARD_TURNS = ("CREATE TABLE IF NOT EXISTS main.board_turns (source TEXT NOT NULL, slug TEXT NOT NULL, "
+               "tried_at TEXT NOT NULL, PRIMARY KEY (source, slug))")
+
+
 class MergeError(RuntimeError):
     pass
 
@@ -204,6 +209,18 @@ def _merge_one(db: sqlite3.Connection, path: Path, boards: dict, inventory: set 
         # Each board read completely: its inventory, the previous one kept beside it (devops/discovery_inventory.py).
         from devops.discovery_inventory import merge_part
         done["inventories"] = merge_part(db, inventory or set())
+        # Each board actually tried this run -- read, failed or refused -- and when (the run's own start, so merging
+        # the same result again changes nothing): the rotation's turn order (devops/discovery_worker.rotation, 30 Nov
+        # 2026). A refused board left for a later run is not in the scrape log, and its last READ never moves; without
+        # this it would come first in every 3-hourly run and be asked again and again. Never tried: not recorded.
+        db.execute(BOARD_TURNS)
+        row = db.execute("SELECT value FROM part.meta WHERE key = 'started_at'").fetchone()
+        tried_at = json.loads(row[0]) if row else None
+        if tried_at:
+            tried = [(src, slug, tried_at) for (src, slug), (status, _) in boards.items()
+                     if status in ("complete", "partial", "failed", "rate_limited")]
+            db.executemany("INSERT INTO main.board_turns VALUES (?, ?, ?) ON CONFLICT(source, slug) DO UPDATE SET "
+                           "tried_at = excluded.tried_at WHERE excluded.tried_at > board_turns.tried_at", tried)
         # robots.txt answers its readers fetched: the newest per host kept; older than two days dropped.
         db.execute("CREATE TABLE IF NOT EXISTS main.robots_cache (host_root TEXT PRIMARY KEY, status INTEGER NOT NULL, "
                    "body TEXT NOT NULL, fetched_at TEXT NOT NULL)")

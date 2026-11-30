@@ -52,8 +52,10 @@
 #
 # WHEN IT RUNS (30 Nov 2026, your choice; 8:00 and 13:00 before it, 1:00 and 11:00 until then): every 3 hours,
 # from the cloud, the Mac on or off -- 0:00, 3:00, ... 21:00 America/Chicago, each window's results published
-# within 2 hours. The job-search sites (job `feeds`) keep their daily limits: they are read in the 9:00 and 12:00
-# windows only; every window reads the boards. The
+# within 2 hours. Not every board every run: each site's boards are read `reads_per_day` times a day
+# (devops/discovery_lanes.json), each run taking its share, the longest since tried first, chosen across the
+# whole site (devops/discovery_plan.py); the rest are listed as deferred, never closed. The job-search sites
+# (job `feeds`) keep their daily limits: read in the 9:00 and 12:00 windows only. The
 # outside scheduler (cron-job.org) starts it at the minute through
 # workflow_dispatch with trigger=scheduler; GitHub's own schedule below is only a
 # fallback (it started 3-12 hours late on every one of 68 measured days). The
