@@ -85,7 +85,7 @@ name: Daily scrape
 # change CODE_REF on purpose (to a commit whose tests passed). To go back to the
 # four-part fetch, restore the workflow of the commit that pinned fd11a5c.
 env:
-  CODE_REF: "d92cacc11693749dd81a57b4b03446e95b9aef1f"   # quoted: a SHA of digits alone would be a number in YAML
+  CODE_REF: "2fa26bf7e415075b0b904413474690a3438db739"   # quoted: a SHA of digits alone would be a number in YAML
 
 on:
   # The fallback: GitHub's schedule is UTC only, so each window has two lines, one for
