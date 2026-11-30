@@ -727,7 +727,7 @@ def test_the_workflow_plans_partitions_and_joins_them():
     # Started from the cloud (25 Nov 2026): the outside scheduler through workflow_dispatch at 1:00 and 11:00
     # Central, GitHub's own schedule only as a fallback (once per window: devops/discovery_slot.py). Never the Mac.
     on = flow.get("on", flow.get(True))
-    assert on["schedule"] == [{"cron": "23 6,7,16,17 * * *"}] and "workflow_dispatch" in on
+    assert on["schedule"] == [{"cron": "23 13,14,18,19 * * *"}] and "workflow_dispatch" in on
 
 
 def test_the_summary_takes_its_board_counts_from_the_coverage_report_only(tmp_path):

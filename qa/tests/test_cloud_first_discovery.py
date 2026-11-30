@@ -18,25 +18,25 @@ from devops import discovery_slot as ds
 UTC = timezone.utc
 
 
-# -- the windows: 1:00 and 11:00 Central, daylight saving followed ------------------------------------------------
+# -- the windows: 8:00 and 13:00 Central (30 Nov 2026), daylight saving followed ------------------------------------
 
 @pytest.mark.parametrize("now, start", [
-    (datetime(2026, 1, 15, 7, 0, tzinfo=UTC), datetime(2026, 1, 15, 7, 0, tzinfo=UTC)),     # 1:00 CST
-    (datetime(2026, 7, 15, 6, 0, tzinfo=UTC), datetime(2026, 7, 15, 6, 0, tzinfo=UTC)),     # 1:00 CDT
-    (datetime(2026, 1, 15, 17, 5, tzinfo=UTC), datetime(2026, 1, 15, 17, 0, tzinfo=UTC)),   # 11:05 CST
-    (datetime(2026, 7, 15, 16, 0, tzinfo=UTC), datetime(2026, 7, 15, 16, 0, tzinfo=UTC)),   # 11:00 CDT
-    (datetime(2026, 1, 15, 6, 55, tzinfo=UTC), datetime(2026, 1, 15, 7, 0, tzinfo=UTC)),    # 5 min early: the coming one
-    (datetime(2026, 1, 15, 3, 0, tzinfo=UTC), datetime(2026, 1, 14, 17, 0, tzinfo=UTC)),    # 21:00 CST: the 11:00 one
-    (datetime(2026, 3, 8, 6, 0, tzinfo=UTC), datetime(2026, 3, 7, 17, 0, tzinfo=UTC)),      # 00:00 CST, DST day
-    (datetime(2026, 3, 8, 7, 0, tzinfo=UTC), datetime(2026, 3, 8, 7, 0, tzinfo=UTC)),       # 1:00 CST, DST day
+    (datetime(2026, 1, 15, 14, 0, tzinfo=UTC), datetime(2026, 1, 15, 14, 0, tzinfo=UTC)),   # 8:00 CST
+    (datetime(2026, 7, 15, 13, 0, tzinfo=UTC), datetime(2026, 7, 15, 13, 0, tzinfo=UTC)),   # 8:00 CDT
+    (datetime(2026, 1, 15, 19, 5, tzinfo=UTC), datetime(2026, 1, 15, 19, 0, tzinfo=UTC)),   # 13:05 CST
+    (datetime(2026, 7, 15, 18, 0, tzinfo=UTC), datetime(2026, 7, 15, 18, 0, tzinfo=UTC)),   # 13:00 CDT
+    (datetime(2026, 1, 15, 13, 55, tzinfo=UTC), datetime(2026, 1, 15, 14, 0, tzinfo=UTC)),  # 5 min early: the coming one
+    (datetime(2026, 1, 15, 3, 0, tzinfo=UTC), datetime(2026, 1, 14, 19, 0, tzinfo=UTC)),    # 21:00 CST: the 13:00 one
+    (datetime(2026, 3, 8, 13, 0, tzinfo=UTC), datetime(2026, 3, 8, 13, 0, tzinfo=UTC)),     # 8:00 CDT, DST day
+    (datetime(2026, 3, 8, 7, 0, tzinfo=UTC), datetime(2026, 3, 7, 19, 0, tzinfo=UTC)),      # 1:00 CST, DST day: 13:00 before
 ])
 def test_a_run_belongs_to_the_latest_central_start_whatever_the_utc_offset(now, start):
     assert ds.slot_start(now) == start
 
 
 def test_once_per_window_but_the_button_always_runs():
-    start = datetime(2026, 11, 26, 7, 0, tzinfo=UTC)          # 1:00 CST
-    later = datetime(2026, 11, 26, 13, 30, tzinfo=UTC)        # GitHub's schedule, hours late, same window
+    start = datetime(2026, 11, 26, 14, 0, tzinfo=UTC)         # 8:00 CST
+    later = datetime(2026, 11, 26, 16, 30, tzinfo=UTC)        # GitHub's schedule, late, same window
     read = [{"id": 1, "created": start, "scraped": True}]
     assert ds.decide("workflow_dispatch", "scheduler", start, [])["go"]
     assert not ds.decide("schedule", "", later, read)["go"]
@@ -45,22 +45,26 @@ def test_once_per_window_but_the_button_always_runs():
     assert ds.decide("workflow_dispatch", "", later, read)["go"]
     # A run that stopped at the check (nothing scraped), or the window before, does not count.
     assert ds.decide("schedule", "", later, [{"id": 2, "created": start, "scraped": False}])["go"]
-    yesterday = [{"id": 3, "created": datetime(2026, 11, 25, 17, 0, tzinfo=UTC), "scraped": True}]
+    yesterday = [{"id": 3, "created": datetime(2026, 11, 25, 19, 0, tzinfo=UTC), "scraped": True}]
     assert ds.decide("schedule", "", later, yesterday)["go"]
 
 
 def test_a_late_start_close_to_the_next_window_leaves_the_reading_to_it():
-    # GitHub's 06:23 UTC line in winter is 00:23 CST: inside the 11:00 window, 37 min before the 1:00 one.
-    assert not ds.decide("schedule", "", datetime(2026, 11, 26, 6, 23, tzinfo=UTC), [])["go"]
-    # Its 16:23 UTC line in winter is 10:23 CST: the 1:00 window, 37 min before 11:00.
-    assert not ds.decide("schedule", "", datetime(2026, 11, 26, 16, 23, tzinfo=UTC), [])["go"]
+    # GitHub's 13:23 UTC line in winter is 7:23 CST: inside the 13:00 window, 37 min before the 8:00 one.
+    assert not ds.decide("schedule", "", datetime(2026, 11, 26, 13, 23, tzinfo=UTC), [])["go"]
+    # Its 18:23 UTC line in winter is 12:23 CST: the 8:00 window, 37 min before 13:00.
+    assert not ds.decide("schedule", "", datetime(2026, 11, 26, 18, 23, tzinfo=UTC), [])["go"]
     # The lines for the season in force: inside their own window, hours before the next.
-    assert ds.decide("schedule", "", datetime(2026, 11, 26, 7, 23, tzinfo=UTC), [])["go"]        # 1:23 CST
-    assert ds.decide("schedule", "", datetime(2026, 7, 15, 6, 23, tzinfo=UTC), [])["go"]         # 1:23 CDT
-    assert ds.decide("schedule", "", datetime(2026, 7, 15, 16, 23, tzinfo=UTC), [])["go"]        # 11:23 CDT
+    assert ds.decide("schedule", "", datetime(2026, 11, 26, 14, 23, tzinfo=UTC), [])["go"]       # 8:23 CST
+    assert ds.decide("schedule", "", datetime(2026, 11, 26, 19, 23, tzinfo=UTC), [])["go"]       # 13:23 CST
+    assert ds.decide("schedule", "", datetime(2026, 7, 15, 13, 23, tzinfo=UTC), [])["go"]        # 8:23 CDT
+    assert ds.decide("schedule", "", datetime(2026, 7, 15, 18, 23, tzinfo=UTC), [])["go"]        # 13:23 CDT
+    # A fallback hours late before 13:00 (12:30 CST) leaves the reading to the 13:00 run: it never takes its window.
+    assert not ds.decide("schedule", "", datetime(2026, 11, 26, 18, 30, tzinfo=UTC), [])["go"]
     # The outside scheduler at the minute is never near the next window; the button always runs.
-    assert ds.decide("workflow_dispatch", "scheduler", datetime(2026, 11, 26, 7, 0, tzinfo=UTC), [])["go"]
-    assert ds.decide("workflow_dispatch", "manual", datetime(2026, 11, 26, 6, 23, tzinfo=UTC), [])["go"]
+    assert ds.decide("workflow_dispatch", "scheduler", datetime(2026, 11, 26, 14, 0, tzinfo=UTC), [])["go"]
+    assert ds.decide("workflow_dispatch", "scheduler", datetime(2026, 11, 26, 19, 0, tzinfo=UTC), [])["go"]
+    assert ds.decide("workflow_dispatch", "manual", datetime(2026, 11, 26, 13, 23, tzinfo=UTC), [])["go"]
 
 
 # -- every site in the cloud; a provider that refused its last run is only probed -------------------------------
@@ -188,7 +192,7 @@ def test_the_workflow_runs_from_the_cloud_twice_a_day_with_the_keys_in_the_feeds
     import yaml
     wf = yaml.safe_load((Path(__file__).resolve().parents[2] / ".github/workflows/daily-scrape.yml").read_text())
     on = wf.get("on") or wf.get(True)
-    assert on["schedule"] == [{"cron": "23 6,7,16,17 * * *"}]
+    assert on["schedule"] == [{"cron": "23 13,14,18,19 * * *"}]
     assert on["workflow_dispatch"]["inputs"]["trigger"]["default"] == "manual"
     jobs = wf["jobs"]
     assert jobs["plan"]["permissions"] == {"contents": "read", "actions": "read"}
@@ -268,25 +272,25 @@ def test_board_names_and_searched_titles_never_reach_the_public_job_log(tmp_path
 # -- window identity: decided when a run STARTS, from the runs that actually read (26 Nov 2026) -------------------
 
 def test_window_identity_across_delays_queues_and_replaced_duplicates():
-    one = datetime(2026, 11, 27, 7, 0, tzinfo=UTC)            # 1:00 CST
-    eleven = datetime(2026, 11, 27, 17, 0, tzinfo=UTC)        # 11:00 CST
-    # Delayed: GitHub's 16:23 UTC line, 40 min late (11:03 CST, as on 26 Nov), reads the 11:00 window it fell into.
-    d = ds.decide("schedule", "", datetime(2026, 11, 26, 17, 3, tzinfo=UTC), [])
-    assert d["go"] and d["slot"] == "2026-11-26 11:00 CST"
-    # A run queued behind a long 1:00 read and starting only after 11:00 serves 11:00 -- the window is taken when it
-    # starts, not when it was queued -- and the 1:00 read beside it does not stop it.
-    read_1 = [{"id": 1, "created": one, "scraped": True}]
-    d = ds.decide("workflow_dispatch", "scheduler", eleven + timedelta(minutes=4), read_1)
-    assert d["go"] and d["slot"].endswith("11:00 CST")
+    eight = datetime(2026, 11, 27, 14, 0, tzinfo=UTC)         # 8:00 CST
+    one_pm = datetime(2026, 11, 27, 19, 0, tzinfo=UTC)        # 13:00 CST
+    # Delayed: GitHub's 19:23 UTC line, 40 min late (14:03 CST), reads the 13:00 window it fell into.
+    d = ds.decide("schedule", "", datetime(2026, 11, 26, 20, 3, tzinfo=UTC), [])
+    assert d["go"] and d["slot"] == "2026-11-26 13:00 CST"
+    # A run queued behind a long 8:00 read and starting only after 13:00 serves 13:00 -- the window is taken when it
+    # starts, not when it was queued -- and the 8:00 read beside it does not stop it.
+    read_8 = [{"id": 1, "created": eight, "scraped": True}]
+    d = ds.decide("workflow_dispatch", "scheduler", one_pm + timedelta(minutes=4), read_8)
+    assert d["go"] and d["slot"].endswith("13:00 CST")
     # A queued duplicate replaced by a newer one (GitHub cancels the older PENDING run of the group): the newer one
     # still reads its window, because cancelled runs never count as a read.
     cancelled = []                                            # discovery_slot.others_in drops conclusion=cancelled
-    assert ds.decide("workflow_dispatch", "scheduler", eleven + timedelta(minutes=2), cancelled)["go"]
+    assert ds.decide("workflow_dispatch", "scheduler", one_pm + timedelta(minutes=2), cancelled)["go"]
     # Its duplicate, starting after it read, stands down: no second read of the same window.
-    read_11 = read_1 + [{"id": 2, "created": eleven, "scraped": True}]
-    assert not ds.decide("schedule", "", eleven + timedelta(minutes=23), read_11)["go"]
+    read_13 = read_8 + [{"id": 2, "created": one_pm, "scraped": True}]
+    assert not ds.decide("schedule", "", one_pm + timedelta(minutes=23), read_13)["go"]
     # A pending run of the NEXT window is never stopped by the earlier window's read.
-    assert ds.decide("schedule", "", one + timedelta(days=1, minutes=23), read_11)["go"]
+    assert ds.decide("schedule", "", eight + timedelta(days=1, minutes=23), read_13)["go"]
 
 
 def test_the_concurrency_group_never_cancels_a_running_read():
@@ -306,18 +310,18 @@ def test_cancelled_runs_are_never_counted_as_a_read(monkeypatch):
 
 def test_a_development_run_always_runs_and_never_counts_as_a_windows_read(monkeypatch):
     runs = {"workflow_runs": [
-        {"id": 20, "conclusion": "success", "created_at": "2026-11-27T07:00:40Z",
+        {"id": 20, "conclusion": "success", "created_at": "2026-11-27T14:00:40Z",
          "display_title": "Daily scrape [development run]"},
-        {"id": 21, "conclusion": "success", "created_at": "2026-11-27T07:01:00Z", "display_title": "Daily scrape"}]}
+        {"id": 21, "conclusion": "success", "created_at": "2026-11-27T14:01:00Z", "display_title": "Daily scrape"}]}
     jobs = {"jobs": [{"name": "scrape greenhouse-1of3", "conclusion": "success"}]}
     monkeypatch.setattr(ds, "_gh", lambda path: runs if "/runs?" in path else jobs)
-    got = ds.others_in("o/r", datetime(2026, 11, 27, 6, 50, tzinfo=UTC), "99")
+    got = ds.others_in("o/r", datetime(2026, 11, 27, 13, 50, tzinfo=UTC), "99")
     assert [r["id"] for r in got] == [21]                       # the development run is not a read
     runs["workflow_runs"].pop()                                 # only the development run read this window
-    got = ds.others_in("o/r", datetime(2026, 11, 27, 6, 50, tzinfo=UTC), "99")
-    assert ds.decide("workflow_dispatch", "scheduler", datetime(2026, 11, 27, 7, 2, tzinfo=UTC), got)["go"]
+    got = ds.others_in("o/r", datetime(2026, 11, 27, 13, 50, tzinfo=UTC), "99")
+    assert ds.decide("workflow_dispatch", "scheduler", datetime(2026, 11, 27, 14, 2, tzinfo=UTC), got)["go"]
     # And a development run itself always runs, whatever was read.
-    assert ds.decide("workflow_dispatch", "manual", datetime(2026, 11, 27, 7, 2, tzinfo=UTC),
+    assert ds.decide("workflow_dispatch", "manual", datetime(2026, 11, 27, 14, 2, tzinfo=UTC),
                      [{"id": 21, "created": datetime(2026, 11, 27, 7, 1, tzinfo=UTC), "scraped": True}])["go"]
 
 

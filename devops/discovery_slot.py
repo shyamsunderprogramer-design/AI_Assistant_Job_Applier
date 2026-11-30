@@ -1,7 +1,8 @@
 """Which scheduled window a cloud run belongs to, and whether that window was read already (Nov 2026).
 
-The discovery runs twice a day, started from the cloud: 1:00 and 11:00 America/Chicago (daylight saving
-followed by the time zone, never by a fixed UTC offset), its results published by 3:00 and 13:00. Two
+The discovery runs twice a day, started from the cloud: 8:00 and 13:00 America/Chicago (your choice of 30 Nov 2026;
+until then 1:00 and 11:00; daylight saving followed by the time zone, never by a fixed UTC offset), its results
+published by 10:00 and 15:00. Two
 starters may ask for the same window: the outside scheduler at the minute (cron-job.org, calling
 workflow_dispatch with trigger=scheduler), and GitHub's own schedule as a fallback, which started 3-12 hours
 late on every one of 68 measured days. The first of them to run reads the window; any later one for the same
@@ -26,7 +27,7 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 TZ = ZoneInfo("America/Chicago")
-STARTS = ((1, 0), (11, 0))          # local start times of the two windows
+STARTS = ((8, 0), (13, 0))          # local start times of the two windows (8:00 and 13:00 since 30 Nov 2026)
 EARLY = timedelta(minutes=10)       # a start a few minutes early still belongs to the window it is for
 NEAR = timedelta(hours=2)           # a late start this close to the next window leaves the reading to that one
 WORKFLOW = "daily-scrape.yml"
