@@ -236,3 +236,14 @@ def test_the_turns_come_from_reads_failures_and_refusals_alike(tmp_path):
     assert ("greenhouse", "new") not in turns
     rows = {r["slug"]: r for r in dp.boards(db)}
     assert rows["new"]["turn"] is None and rows["refused"]["turn"] == "2026-11-30T18:00:00.000000"
+
+
+def test_a_bare_or_older_database_still_plans_every_board_as_never_tried(tmp_path):
+    import sqlite3
+    db = tmp_path / "old.db"
+    con = sqlite3.connect(db)
+    con.execute("CREATE TABLE companies (source, slug, name, board_url, origin, active)")
+    con.execute("INSERT INTO companies VALUES ('greenhouse', 'a', 'A', '', '', 1)")
+    con.commit()
+    con.close()
+    assert dp.last_turns(db) == {} and dp.boards(db)[0]["turn"] is None

@@ -223,13 +223,16 @@ def last_turns(db_path: Path | None) -> dict[tuple, str]:
             out[(source, slug)] = when
     with sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=ro", uri=True) as db:
         names = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-        for row in db.execute("SELECT source, slug, last_scraped_at FROM companies"):
-            keep(*row)
-        if "scrape_log" in names:
+        def columns(table):
+            return {r[1] for r in db.execute(f"PRAGMA table_info({table})")} if table in names else set()
+        if {"source", "slug", "last_scraped_at"} <= columns("companies"):      # an older or bare copy: no turns
+            for row in db.execute("SELECT source, slug, last_scraped_at FROM companies"):
+                keep(*row)
+        if {"source", "company_slug", "created_at"} <= columns("scrape_log"):
             for row in db.execute("SELECT source, company_slug, MAX(created_at) FROM scrape_log "
                                   "GROUP BY source, company_slug"):
                 keep(*row)
-        if "board_turns" in names:
+        if {"source", "slug", "tried_at"} <= columns("board_turns"):
             for row in db.execute("SELECT source, slug, tried_at FROM board_turns"):
                 keep(*row)
     return out
