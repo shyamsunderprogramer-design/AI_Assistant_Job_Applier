@@ -50,8 +50,8 @@
 # their own machine beside the partitions with their keys from this repository's
 # encrypted secrets, and merged after the boards.
 #
-# WHEN IT RUNS (25 Nov 2026): twice a day, from the cloud, the Mac on or off --
-# 1:00 and 11:00 America/Chicago, the results published by 3:00 and 13:00. The
+# WHEN IT RUNS (30 Nov 2026, your choice; 1:00 and 11:00 until then): twice a day, from the cloud, the Mac on
+# or off -- 8:00 and 13:00 America/Chicago, the results published by 10:00 and 15:00. The
 # outside scheduler (cron-job.org) starts it at the minute through
 # workflow_dispatch with trigger=scheduler; GitHub's own schedule below is only a
 # fallback (it started 3-12 hours late on every one of 68 measured days). The
@@ -83,16 +83,16 @@ name: Daily scrape
 # change CODE_REF on purpose (to a commit whose tests passed). To go back to the
 # four-part fetch, restore the workflow of the commit that pinned fd11a5c.
 env:
-  CODE_REF: "ea08dcf3cf1cd10773662ca89d0d2016269d4543"   # quoted: a SHA of digits alone would be a number in YAML
+  CODE_REF: "d92cacc11693749dd81a57b4b03446e95b9aef1f"   # quoted: a SHA of digits alone would be a number in YAML
 
 on:
   # The fallback: GitHub's schedule is UTC only, so each window has two lines, one for
   # Central daylight time and one for standard time; whichever comes first for a window
   # reads it (unless the outside scheduler already did), the other stops at once.
-  #   1:00 Central  = 06:00 UTC (CDT) / 07:00 UTC (CST)
-  #  11:00 Central  = 16:00 UTC (CDT) / 17:00 UTC (CST)
+  #   8:00 Central  = 13:00 UTC (CDT) / 14:00 UTC (CST)
+  #  13:00 Central  = 18:00 UTC (CDT) / 19:00 UTC (CST)
   schedule:
-    - cron: "23 6,7,16,17 * * *"
+    - cron: "23 13,14,18,19 * * *"
   workflow_dispatch:
     inputs:
       trigger:
