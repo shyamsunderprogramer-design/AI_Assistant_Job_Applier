@@ -613,7 +613,9 @@ def summary(coverage: dict) -> str:
     if feeds is not None:
         lines += ["", "| Job-search site or alerts | Status | New | Seen again | Aged out |", "|---|---|---|---|---|"]
         if not feeds.get("arrived"):
-            lines.append("| (all) | NOT ARRIVED | | | |")
+            # Read in two windows a day only (devops/discovery_slot.py FEED_STARTS): elsewhere not asked, not missing.
+            lines.append("| (all) | not this window (read at 9:00 and 12:00 Central) | | | |"
+                         if os.environ.get("FEEDS_PLANNED", "true") == "false" else "| (all) | NOT ARRIVED | | | |")
         for name, c in sorted((feeds.get("sources") or {}).items()):
             lines.append(f"| {name} | {c.get('status', '')} | {c.get('new', '')} | {c.get('seen', '')} | "
                          f"{c.get('retired', '')} |")

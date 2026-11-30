@@ -1,12 +1,16 @@
 """Which scheduled window a cloud run belongs to, and whether that window was read already (Nov 2026).
 
-The discovery runs twice a day, started from the cloud: 8:00 and 13:00 America/Chicago (your choice of 30 Nov 2026;
-until then 1:00 and 11:00; daylight saving followed by the time zone, never by a fixed UTC offset), its results
-published by 10:00 and 15:00. Two
+The discovery runs every 3 hours, started from the cloud: 0:00, 3:00, 6:00, ... 21:00 America/Chicago (your choice
+of 30 Nov 2026; before it 8:00 and 13:00, and until then 1:00 and 11:00; daylight saving followed by the time zone,
+never by a fixed UTC offset), each window's results published within 2 hours. Two
 starters may ask for the same window: the outside scheduler at the minute (cron-job.org, calling
 workflow_dispatch with trigger=scheduler), and GitHub's own schedule as a fallback, which started 3-12 hours
 late on every one of 68 measured days. The first of them to run reads the window; any later one for the same
 window stops before reading anything. A run started with the button (trigger=manual) always runs.
+
+The job-search sites (Adzuna, the job feeds, Workable's feed: devops/discovery_feeds.py) have daily limits of
+their own, so they are still read twice a day, in the 9:00 and 12:00 windows only (`feeds=true`); every window
+reads the boards. A development run reads them too.
 
 A run started by hand is a development run (named "[development run]"): it always runs and is never counted.
 A window counts as read when an earlier scheduled run created inside it got as far as its partitions (a `scrape ...` job
@@ -14,7 +18,7 @@ that was not skipped). The workflow's concurrency group runs one at a time, so b
 the earlier one has finished or never started.
 
     python -m devops.discovery_slot --event schedule --trigger "" --run-id 123 --repo owner/name
-prints `go=true|false`, `slot=...` and `why=...` lines for $GITHUB_OUTPUT. Standard library and the gh CLI only.
+prints `go=true|false`, `feeds=true|false`, `slot=...` and `why=...` lines for $GITHUB_OUTPUT. Standard library and the gh CLI only.
 """
 
 from __future__ import annotations
@@ -27,9 +31,13 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 TZ = ZoneInfo("America/Chicago")
-STARTS = ((8, 0), (13, 0))          # local start times of the two windows (8:00 and 13:00 since 30 Nov 2026)
+STARTS = tuple((hour, 0) for hour in range(0, 24, 3))   # every 3 hours from midnight, local (since 30 Nov 2026)
+FEED_STARTS = ((9, 0), (12, 0))     # the windows that also read the job-search sites (their daily limits: twice a day,
+#                                     the 3-hour windows nearest the 8:00 and 13:00 ones that read them before)
 EARLY = timedelta(minutes=10)       # a start a few minutes early still belongs to the window it is for
-NEAR = timedelta(hours=2)           # a late start this close to the next window leaves the reading to that one
+NEAR = timedelta(hours=1)           # a late start this close to the next window leaves the reading to that one
+#                                     (2 hours while the windows were 5 and 19 hours apart: now each window may
+#                                     start its read in its first 2 hours, as its results are due by then)
 WORKFLOW = "daily-scrape.yml"
 # A run started by hand (trigger=manual) is named with this (the workflow's run-name): a development or maintenance
 # run. It always runs, and it never counts as a scheduled window's read -- so it never makes a scheduled run of the
@@ -47,7 +55,7 @@ def slot_start(now: datetime) -> datetime:
             start = datetime(day.year, day.month, day.day, hour, minute, tzinfo=TZ)
             if start <= local and (best is None or start > best):
                 best = start
-    assert best is not None                 # yesterday always holds both starts
+    assert best is not None                 # yesterday always holds every start
     return best.astimezone(timezone.utc)
 
 
@@ -60,7 +68,7 @@ def next_start(start: datetime) -> datetime:
             candidate = datetime(day.year, day.month, day.day, hour, minute, tzinfo=TZ)
             if candidate > local:
                 return candidate.astimezone(timezone.utc)
-    raise AssertionError("no next window")          # tomorrow always holds both starts
+    raise AssertionError("no next window")          # tomorrow always holds every start
 
 
 def label(start: datetime) -> str:
@@ -68,8 +76,21 @@ def label(start: datetime) -> str:
     return f"{local:%Y-%m-%d %H:%M} {local.tzname()}"
 
 
+def reads_feeds(start: datetime) -> bool:
+    """Whether the window starting at `start` also reads the job-search sites."""
+    local = start.astimezone(TZ)
+    return (local.hour, local.minute) in FEED_STARTS
+
+
 def decide(event: str, trigger: str, now: datetime, others: list[dict]) -> dict:
-    """Whether this run reads. `others`: the workflow's other runs, each {created: datetime, scraped: bool}."""
+    """Whether this run reads, and whether it reads the job-search sites too. `others`: the workflow's other runs,
+    each {created: datetime, scraped: bool}."""
+    d = _decide(event, trigger, now, others)
+    d["feeds"] = d["go"] and (d["slot"] == "" or reads_feeds(slot_start(now)))
+    return d
+
+
+def _decide(event: str, trigger: str, now: datetime, others: list[dict]) -> dict:
     if event == "workflow_dispatch" and (trigger or "manual") != "scheduler":
         return {"go": True, "slot": "", "why": "started by hand: it always runs"}
     start = slot_start(now)
@@ -123,6 +144,7 @@ def main(argv: list[str]) -> int:
         others = others_in(args.repo, slot_start(now) - EARLY, args.run_id)
     d = decide(args.event, args.trigger, now, others)
     print(f"go={'true' if d['go'] else 'false'}")
+    print(f"feeds={'true' if d['feeds'] else 'false'}")
     print(f"slot={d['slot']}")
     print(f"why={d['why']}")
     return 0

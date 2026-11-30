@@ -33,7 +33,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 COMPLETE, PARTIAL, FAILED = "COMPLETE", "PARTIAL", "FAILED"
-DEADLINE = timedelta(hours=2)            # results due two hours after the window starts (3:00, 13:00 Central)
+DEADLINE = timedelta(hours=2)            # results due two hours after the window starts (every 3 hours, Central)
 
 
 def decide(coverage: dict | None, merge_code: int | None, steps: dict) -> tuple[str, list[str], list[str]]:

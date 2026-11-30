@@ -352,7 +352,7 @@ def test_the_plan_puts_every_board_in_exactly_one_lane_with_the_approved_splits(
     assert all(p["workers"] == 1 for site in ("greenhouse", "lever", "ashby") for p in by[site])   # one at a time
     # Every site in the cloud since 25 Nov 2026: Workday too, nothing on a Mac lane.
     assert len(by["workday"]) == 2 and plan["mac_lanes"] == {}
-    assert by["workable"][0]["quota"] == 150
+    assert by["workable"][0]["quota"] == 37            # 8 runs a day: no more boards a day than 2 x 150
     assert plan["boards"] == len(rows)
     bad = json.loads(json.dumps(plan))
     bad["partitions"][0]["boards"].append(bad["partitions"][1]["boards"][0])

@@ -724,10 +724,15 @@ def test_the_workflow_plans_partitions_and_joins_them():
     assert jobs["join"]["needs"] == ["plan", "scrape", "feeds"]
     join = " ".join(s.get("run", "") for s in jobs["join"]["steps"])
     assert "devops.discovery_merge" in join and "discovery-result.tar.enc" in join
-    # Started from the cloud (25 Nov 2026): the outside scheduler through workflow_dispatch at 1:00 and 11:00
-    # Central, GitHub's own schedule only as a fallback (once per window: devops/discovery_slot.py). Never the Mac.
+    # Started from the cloud (25 Nov 2026): the outside scheduler through workflow_dispatch every 3 hours, Central
+    # (30 Nov 2026), GitHub's own schedule only as a fallback (once per window: devops/discovery_slot.py). Never the Mac.
     on = flow.get("on", flow.get(True))
-    assert on["schedule"] == [{"cron": "23 13,14,18,19 * * *"}] and "workflow_dispatch" in on
+    assert on["schedule"] == [{"cron": "23 0,2,3,5,6,8,9,11,12,14,15,17,18,20,21,23 * * *"}] and "workflow_dispatch" in on
+    # The job-search sites twice a day only (their daily limits); the join still runs when they are skipped.
+    assert "needs.plan.outputs.feeds == 'true'" in jobs["feeds"]["if"]
+    assert "feeds" in jobs["plan"]["outputs"] and "!cancelled()" in jobs["join"]["if"]
+    # No two runs ever overlap: one concurrency group, a running read never cancelled.
+    assert flow["concurrency"] == {"group": "daily-scrape", "cancel-in-progress": False}
 
 
 def test_the_summary_takes_its_board_counts_from_the_coverage_report_only(tmp_path):
