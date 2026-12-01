@@ -50,8 +50,12 @@
 # their own machine beside the partitions with their keys from this repository's
 # encrypted secrets, and merged after the boards.
 #
-# WHEN IT RUNS (30 Nov 2026, your choice; 1:00 and 11:00 until then): twice a day, from the cloud, the Mac on
-# or off -- 8:00 and 13:00 America/Chicago, the results published by 10:00 and 15:00. The
+# WHEN IT RUNS (30 Nov 2026, your choice; 8:00 and 13:00 before it, 1:00 and 11:00 until then): every 3 hours,
+# from the cloud, the Mac on or off -- 0:00, 3:00, ... 21:00 America/Chicago, each window's results published
+# within 2 hours. Not every board every run: each site's boards are read `reads_per_day` times a day
+# (devops/discovery_lanes.json), each run taking its share, the longest since tried first, chosen across the
+# whole site (devops/discovery_plan.py); the rest are listed as deferred, never closed. The job-search sites
+# (job `feeds`) keep their daily limits: read in the 9:00 and 12:00 windows only. The
 # outside scheduler (cron-job.org) starts it at the minute through
 # workflow_dispatch with trigger=scheduler; GitHub's own schedule below is only a
 # fallback (it started 3-12 hours late on every one of 68 measured days). The
@@ -83,16 +87,18 @@ name: Daily scrape
 # change CODE_REF on purpose (to a commit whose tests passed). To go back to the
 # four-part fetch, restore the workflow of the commit that pinned fd11a5c.
 env:
-  CODE_REF: "d92cacc11693749dd81a57b4b03446e95b9aef1f"   # quoted: a SHA of digits alone would be a number in YAML
+  CODE_REF: "07e65e77aa7d9afc7658527a2a7ac059bb33a2ec"   # quoted: a SHA of digits alone would be a number in YAML
 
 on:
   # The fallback: GitHub's schedule is UTC only, so each window has two lines, one for
-  # Central daylight time and one for standard time; whichever comes first for a window
-  # reads it (unless the outside scheduler already did), the other stops at once.
-  #   8:00 Central  = 13:00 UTC (CDT) / 14:00 UTC (CST)
-  #  13:00 Central  = 18:00 UTC (CDT) / 19:00 UTC (CST)
+  # Central daylight time and one for standard time, 23 minutes after the window starts; the line for
+  # the season in force reads its window (unless the outside scheduler already did), the other one
+  # either falls in the last hour of the window before and stops at once, or finds its window read.
+  #   Central  0:00  3:00  6:00  9:00 12:00 15:00 18:00 21:00
+  #   CDT  UTC 5:00  8:00 11:00 14:00 17:00 20:00 23:00  2:00
+  #   CST  UTC 6:00  9:00 12:00 15:00 18:00 21:00  0:00  3:00
   schedule:
-    - cron: "23 13,14,18,19 * * *"
+    - cron: "23 0,2,3,5,6,8,9,11,12,14,15,17,18,20,21,23 * * *"
   workflow_dispatch:
     inputs:
       trigger:
@@ -131,6 +137,7 @@ jobs:
       actions: read            # the window check lists this workflow's runs
     outputs:
       go: ${{ steps.slot.outputs.go }}
+      feeds: ${{ steps.slot.outputs.feeds }}
       matrix: ${{ steps.plan.outputs.matrix }}
       runners: ${{ steps.plan.outputs.runners }}
       plan_id: ${{ steps.plan.outputs.plan_id }}
@@ -401,7 +408,9 @@ jobs:
     # The job-search sites and alert emails, beside the partitions (devops/discovery_feeds.py). Their keys are
     # this job's alone: no other job is given them, and nothing is printed but counts.
     needs: plan
-    if: needs.plan.outputs.go == 'true'
+    # Twice a day only (the 9:00 and 12:00 windows, and development runs): these sites' daily limits
+    # (devops/discovery_slot.py FEED_STARTS). The join merges the boards alone when this is skipped.
+    if: needs.plan.outputs.go == 'true' && needs.plan.outputs.feeds == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -526,6 +535,7 @@ jobs:
           PASSPHRASE: ${{ secrets.RESULTS_PASSPHRASE }}
           STARTED: ${{ needs.plan.outputs.started }}
           RESTORED_FROM: ${{ needs.plan.outputs.restored_from }}
+          FEEDS_PLANNED: ${{ needs.plan.outputs.feeds }}
         run: |
           openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -md sha256 \
             -in plan/manifest.json.enc -out "$RUNNER_TEMP/manifest.json" -pass env:PASSPHRASE
